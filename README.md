@@ -52,7 +52,7 @@ flowchart TD
 | Egress | One NAT gateway in the first public subnet for private-subnet outbound internet |
 | Edge security | ALB security group allowing 80/443 from `alb_ingress_cidrs` |
 | Load balancer | Public Application Load Balancer with optional WAFv2 Web ACL association |
-| Visibility | VPC Flow Logs for all traffic to a CloudWatch Logs group |
+| Visibility | VPC Flow Logs for all traffic to a CloudWatch Logs group using a dedicated rotating customer-managed KMS key |
 | Validation | Terraform native policy tests plus fmt/validate, TFLint, and tfsec in CI |
 
 ---
@@ -113,7 +113,8 @@ module "secure_vpc" {
 - The ALB ingress CIDR defaults to `0.0.0.0/0` for internet-facing demos; restrict it for internal or client-specific deployments.
 - The ALB security group has outbound `0.0.0.0/0`; workload security groups should be created separately with tighter egress.
 - A single NAT gateway is simpler and cheaper, but it is not highly available across AZ failure.
-- Flow logs are sent to CloudWatch Logs only in the current implementation.
+- Flow logs are sent to CloudWatch Logs only. CloudWatch Logs encrypts data by default; this module additionally uses a dedicated customer-managed KMS key with automatic rotation and a key policy restricted to this log group. See [AWS CloudWatch Logs KMS guidance](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/encrypt-log-data-kms.html).
+- Upgrading an existing deployment plans a new KMS key and alias and associates the key with the existing log group. This affects newly ingested logs; historical logs keep their prior encryption. Review the plan before applying, including KMS key/API charges and IAM permissions. Do not disable or delete the key while retained logs depend on it. The module schedules key deletion with a 30-day window on destroy.
 
 ---
 
@@ -121,7 +122,7 @@ module "secure_vpc" {
 
 - Terraform >= 1.5
 - AWS provider >= 5.0
-- IAM permissions for VPC, EC2 networking, Elastic Load Balancing, CloudWatch Logs, IAM role/policy creation for flow logs, and optional WAF association
+- IAM permissions for VPC, EC2 networking, Elastic Load Balancing, CloudWatch Logs, IAM role/policy creation for flow logs, customer-managed KMS key/alias management (including `kms:DescribeKey` for association), and optional WAF association
 
 ---
 
