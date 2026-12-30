@@ -48,7 +48,7 @@ This module demonstrates a focused **two-AZ VPC baseline** with network segmenta
 
 This module uses only:
 - **Terraform AWS Provider** (v5.0+): Regularly updated by HashiCorp
-- **AWS VPC, ELB, IAM, Logs APIs**: Native AWS services with no external dependencies
+- **AWS VPC, ELB, IAM, Logs, KMS APIs**: Native AWS services with no external dependencies
 
 Monitor the AWS provider changelog for security updates: https://github.com/hashicorp/terraform-provider-aws/releases
 
@@ -71,7 +71,8 @@ Monitor the AWS provider changelog for security updates: https://github.com/hash
 ### Flow Logs
 - Captures all network traffic (accepts and rejects)
 - Logs to a CloudWatch Logs group with configurable retention
-- IAM role has minimal CloudWatch Logs write permissions
+- Customer-managed KMS encryption with automatic rotation; the regional Logs service key policy is constrained to the exact log-group ARN
+- IAM role has scoped CloudWatch Logs write permissions and can use only the module key via CloudWatch Logs
 - Supports audit and incident-review workflows
 
 ---
@@ -111,7 +112,7 @@ Before using in production:
 1. **CIDR Isolation**: Plan IP ranges to avoid conflicts with existing VPCs, on-premises networks, and multi-region deployments
 2. **Security Group Audits**: Regularly review security group rules—don't open unnecessary ports
 3. **Flow Log Monitoring**: Don't just ingest logs; set up CloudWatch Alarms for suspicious patterns
-4. **IAM Least Privilege**: Flow log role grants only CloudWatch Logs write (`logs:CreateLogGroup`, `CreateLogStream`, `PutLogEvents`, and the two matching `Describe*`), scoped to the module's flow-log log group — no S3, read, or delete permissions
+4. **IAM Least Privilege**: Flow log role grants only CloudWatch Logs write (`logs:CreateLogGroup`, `CreateLogStream`, `PutLogEvents`, and the two matching `Describe*`), scoped to the module's flow-log log group — no S3, log-event read, or log deletion permissions. The role also receives KMS cryptographic permissions only on the dedicated key and only via the regional CloudWatch Logs service
 5. **WAF Rules**: If enabling WAF, configure rule groups appropriate for your workload (OWASP Top 10, IP reputation, rate limiting)
 6. **VPC Endpoint Strategy**: For services like S3, DynamoDB, ECR—add VPC endpoints to avoid internet egress
 7. **Compliance Validation**: Use AWS Config rules to continuously validate VPC configuration matches policy

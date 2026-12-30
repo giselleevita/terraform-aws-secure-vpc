@@ -2,6 +2,12 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
+data "aws_caller_identity" "current" {}
+
+data "aws_partition" "current" {}
+
+data "aws_region" "current" {}
+
 data "aws_iam_policy_document" "flow_logs_assume_role" {
   statement {
     sid     = "AllowVPCFlowLogsAssumeRole"
@@ -33,10 +39,39 @@ data "aws_iam_policy_document" "flow_logs_permissions" {
       aws_cloudwatch_log_group.flow_logs.arn
     ]
   }
+
+  statement {
+    sid       = "AllowFlowLogsKMSViaCloudWatch"
+    effect    = "Allow"
+    actions   = local.flow_logs_kms_actions
+    resources = [aws_kms_key.flow_logs.arn]
+
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = [local.flow_logs_via_service]
+    }
+  }
 }
 
 locals {
   azs = length(var.availability_zones) > 0 ? var.availability_zones : slice(data.aws_availability_zones.available.names, 0, 2)
+
+  flow_logs_name = "/aws/vpc/${var.name_prefix}/flow-logs"
+  # Build the ARN from inputs rather than the log-group resource: that resource
+  # depends on the key, so using its ARN in the key policy would form a cycle.
+  flow_logs_arn = "arn:${data.aws_partition.current.partition}:logs:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:log-group:${local.flow_logs_name}"
+  # Service principals use the partition DNS suffix, but KMS ViaService uses
+  # the amazonaws.com suffix in every partition.
+  flow_logs_service     = "logs.${data.aws_region.current.name}.${data.aws_partition.current.dns_suffix}"
+  flow_logs_via_service = "logs.${data.aws_region.current.name}.amazonaws.com"
+  flow_logs_kms_actions = [
+    "kms:Encrypt",
+    "kms:Decrypt",
+    "kms:ReEncrypt*",
+    "kms:GenerateDataKey*",
+    "kms:DescribeKey"
+  ]
 }
 
 resource "aws_vpc" "this" {
@@ -198,9 +233,52 @@ resource "aws_wafv2_web_acl_association" "alb" {
   web_acl_arn  = var.waf_web_acl_arn
 }
 
+resource "aws_kms_key" "flow_logs" {
+  description             = "Customer-managed encryption key for VPC flow logs"
+  enable_key_rotation     = true
+  deletion_window_in_days = 30
+
+  # Retain standard account delegation to avoid locking out key administrators.
+  # The Logs service can use this key for only the module's log group.
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "EnableAccountIAMPermissions"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "AllowOnlyThisLogGroup"
+        Effect    = "Allow"
+        Principal = { Service = local.flow_logs_service }
+        Action    = local.flow_logs_kms_actions
+        Resource  = "*"
+        Condition = {
+          ArnEquals = {
+            "kms:EncryptionContext:aws:logs:arn" = local.flow_logs_arn
+          }
+        }
+      }
+    ]
+  })
+
+  tags = merge(var.tags, {
+    Name = "${var.name_prefix}-flow-logs-key"
+  })
+}
+
+resource "aws_kms_alias" "flow_logs" {
+  name          = "alias/${var.name_prefix}-flow-logs"
+  target_key_id = aws_kms_key.flow_logs.key_id
+}
+
 resource "aws_cloudwatch_log_group" "flow_logs" {
-  name              = "/aws/vpc/${var.name_prefix}/flow-logs"
+  name              = local.flow_logs_name
   retention_in_days = var.flow_logs_retention_days
+  kms_key_id        = aws_kms_key.flow_logs.arn
 
   tags = merge(var.tags, {
     Name = "${var.name_prefix}-flow-logs"
